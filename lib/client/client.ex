@@ -127,13 +127,31 @@ defmodule Bonfire.OpenID.Client do
     end
   end
 
+  # token response keys (RFC 6749 §5.1, OIDC Core §3.1.3.3): never stored on the link, whose metadata is readable
+  @token_keys ~w(access_token refresh_token id_token token_type expires_in refresh_token_expires_in refresh_expires_in scope)
+
   def link_provider_alias(current_user, provider, provider_config, params) do
     user_external_url(params, provider_config)
     ~> Utils.maybe_apply(Bonfire.Social.Graph.Aliases, :add, [
       current_user,
-      {:provider, provider, provider_config[:display_name], ..., params},
+      {:provider, provider, provider_config[:display_name], ..., Map.drop(params, @token_keys)},
       [update_existing: true]
     ])
+  end
+
+  @doc "Removes provider tokens from links saved before `link_provider_alias/4` dropped them."
+  def scrub_stored_provider_tokens(repo) do
+    # tokens sit under the provider's key; only alias-linked Media are scanned, via the edges' `table_id` index
+    repo.query!(
+      """
+      UPDATE bonfire_files_media SET metadata = (
+        SELECT jsonb_object_agg(k, CASE WHEN jsonb_typeof(v) = 'object' THEN v - $1::text[] ELSE v END)
+        FROM jsonb_each(metadata) AS e(k, v))
+      WHERE id IN (SELECT object_id FROM bonfire_data_edges_edge WHERE table_id = $2)
+        AND jsonb_path_exists(metadata, '$.* ? (exists(@.access_token) || exists(@.refresh_token) || exists(@.id_token))')
+      """,
+      [@token_keys, Needle.ULID.dump!(Bonfire.Data.Identity.Alias.__pointers__(:table_id))]
+    )
   end
 
   def user_external_url(%{"html_url" => url} = _params, _provider_config)
