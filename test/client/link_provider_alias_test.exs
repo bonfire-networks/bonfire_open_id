@@ -106,10 +106,15 @@ defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
 
     # unrelated Media is left alone
     {:ok, preview} =
-      Media.insert(user, "https://example.com/#{Text.random_string()}", %{
-        media_type: "link",
-        size: 0
-      }, %{metadata: %{"facebook" => %{"title" => "A page", "scope" => "kept"}}})
+      Media.insert(
+        user,
+        "https://example.com/#{Text.random_string()}",
+        %{
+          media_type: "link",
+          size: 0
+        },
+        %{metadata: %{"facebook" => %{"title" => "A page", "scope" => "kept"}}}
+      )
 
     Client.scrub_stored_provider_tokens(repo())
 
