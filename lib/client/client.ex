@@ -199,6 +199,10 @@ defmodule Bonfire.OpenID.Client do
     end
   end
 
+  def user_external_url(params, _) do
+    error(params, l("Not able to find the user profile URL in the data provided"))
+  end
+
   defp fallback_external_url(params, provider_config) do
     with id when not is_nil(id) <- Map.get(params, "id") || Map.get(params, "user_id"),
          uri when is_binary(uri) <-
@@ -211,9 +215,5 @@ defmodule Bonfire.OpenID.Client do
         warn(e, "Not able to generate fallback url")
         error(params, l("Not able to find the user profile URL in the data provided"))
     end
-  end
-
-  def user_external_url(params, _) do
-    error(params, l("Not able to find the user profile URL in the data provided"))
   end
 end

@@ -368,6 +368,10 @@ defmodule Bonfire.OpenID.Web.ClientController do
     process_body_error(conn, body, error_msg)
   end
 
+  defp process_body_error(conn, body, error_msg) do
+    process_and_maybe_raise_error(conn, body, error_msg)
+  end
+
   defp exchange_error(conn, error) do
     case error_body(error) do
       %{"error" => "invalid_grant"} = body -> refused_code(conn, body)
@@ -400,10 +404,6 @@ defmodule Bonfire.OpenID.Web.ClientController do
       |> assign_flash(:error, l("That sign-in could not be completed. Please sign in again."))
       |> redirect_to("/login")
     end
-  end
-
-  defp process_body_error(conn, body, error_msg) do
-    process_and_maybe_raise_error(conn, body, error_msg)
   end
 
   defp process_and_maybe_raise_error(conn, data_or_params, error_msg, force? \\ true)
@@ -451,7 +451,10 @@ defmodule Bonfire.OpenID.Web.ClientController do
 
       with true <- is_binary(email),
            # TODO: should check that this user has previously authenticated with this provider?
-           {:ok, conn} <- Bonfire.UI.Me.LoginController.attempt(conn, %{openid_email: email}) do
+           {:ok, conn} <-
+             maybe_apply(Bonfire.UI.Me.LoginController, :attempt, [conn, %{openid_email: email}],
+               fallback_return: {:error, :not_found}
+             ) do
         conn
       else
         false ->
@@ -462,7 +465,10 @@ defmodule Bonfire.OpenID.Web.ClientController do
                  ]) do
             user = repo().maybe_preload(user, :account)
             info(user, "found user")
-            Bonfire.UI.Me.LoginController.logged_in(user.account, user, conn)
+
+            if login_controller = maybe_module(Bonfire.UI.Me.LoginController),
+              do: login_controller.logged_in(user.account, user, conn),
+              else: handle_unknown_account_with_no_email(conn, provider, params)
           else
             [] ->
               handle_unknown_account_with_no_email(conn, provider, params)
@@ -492,10 +498,20 @@ defmodule Bonfire.OpenID.Web.ClientController do
 
           # TODO: make this configurable per-provider
           with {:ok, conn} <-
-                 Bonfire.UI.Me.SignupController.attempt(conn, %{openid_email: email}, %{},
-                   must_confirm?: false,
-                   # so the signup rules can tell which sign-in service this came from (e.g. a trusted one)
-                   open_id_provider: {provider, nil}
+                 maybe_apply(
+                   Bonfire.UI.Me.SignupController,
+                   :attempt,
+                   [
+                     conn,
+                     %{openid_email: email},
+                     %{},
+                     [
+                       must_confirm?: false,
+                       # so the signup rules can tell which sign-in service this came from (e.g. a trusted one)
+                       open_id_provider: {provider, nil}
+                     ]
+                   ],
+                   fallback_return: {:error, :not_found}
                  )
                  |> info("attempted creating an account") do
             conn
@@ -555,13 +571,17 @@ defmodule Bonfire.OpenID.Web.ClientController do
 
     cache_key = token_put_cache(provider, params)
 
-    conn
-    |> assign(
-      :open_id_provider,
-      {provider, cache_key}
-    )
-    |> Plug.Conn.put_session(:open_id_provider, {provider, cache_key})
-    |> Bonfire.UI.Me.SignupController.render_view()
+    conn =
+      conn
+      |> assign(
+        :open_id_provider,
+        {provider, cache_key}
+      )
+      |> Plug.Conn.put_session(:open_id_provider, {provider, cache_key})
+
+    if signup_controller = maybe_module(Bonfire.UI.Me.SignupController),
+      do: signup_controller.render_view(conn),
+      else: signup_refused(conn, {:error, :not_found})
 
     # raise Bonfire.Fail,
     #       {:invalid_credentials,

@@ -15,8 +15,11 @@ defmodule Bonfire.OpenID.Provider.AccessTokens do
 
   @long_lived_ttl div(to_timeout(day: 365), 1_000)
 
+  @impl Boruta.Oauth.AccessTokens
   defdelegate get_by(params), to: Boruta.Ecto.AccessTokens
+  @impl Boruta.Oauth.AccessTokens
   defdelegate revoke(token), to: Boruta.Ecto.AccessTokens
+  @impl Boruta.Oauth.AccessTokens
   defdelegate revoke_refresh_token(token), to: Boruta.Ecto.AccessTokens
 
   @impl Boruta.Oauth.AccessTokens

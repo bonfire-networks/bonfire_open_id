@@ -428,6 +428,30 @@ defmodule Bonfire.OpenID.Provider.ClientApps do
     end
   end
 
+  def get_client_configuration(client_id, registration_token) do
+    case get_client_by_registration_token(client_id, registration_token)
+         |> repo().maybe_preload(:authorized_scopes) do
+      {:ok, client} ->
+        client_config = %{
+          "client_id" => client.id,
+          "client_secret" => client.secret,
+          "client_secret_expires_at" => 0,
+          "client_name" => client.name,
+          "redirect_uris" => client.redirect_uris,
+          "grant_types" => client.supported_grant_types || ["authorization_code"],
+          "response_types" => convert_grant_types_to_response_types(client.supported_grant_types),
+          "scope" => Enum.join(client.authorized_scopes |> Enum.map(& &1.name) || [], " "),
+          "token_endpoint_auth_method" =>
+            if(client.confidential, do: "client_secret_post", else: "none")
+        }
+
+        {:ok, client_config}
+
+      error ->
+        error
+    end
+  end
+
   # Also update the client configuration update to preserve the registration token
   def update_client_configuration(client_id, registration_token, params) do
     with {:ok, client} <- get_client_by_registration_token(client_id, registration_token),
@@ -460,30 +484,6 @@ defmodule Bonfire.OpenID.Provider.ClientApps do
         error ->
           error
       end
-    end
-  end
-
-  def get_client_configuration(client_id, registration_token) do
-    case get_client_by_registration_token(client_id, registration_token)
-         |> repo().maybe_preload(:authorized_scopes) do
-      {:ok, client} ->
-        client_config = %{
-          "client_id" => client.id,
-          "client_secret" => client.secret,
-          "client_secret_expires_at" => 0,
-          "client_name" => client.name,
-          "redirect_uris" => client.redirect_uris,
-          "grant_types" => client.supported_grant_types || ["authorization_code"],
-          "response_types" => convert_grant_types_to_response_types(client.supported_grant_types),
-          "scope" => Enum.join(client.authorized_scopes |> Enum.map(& &1.name) || [], " "),
-          "token_endpoint_auth_method" =>
-            if(client.confidential, do: "client_secret_post", else: "none")
-        }
-
-        {:ok, client_config}
-
-      error ->
-        error
     end
   end
 

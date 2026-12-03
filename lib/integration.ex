@@ -47,6 +47,8 @@ defmodule Bonfire.OpenID do
   end
 
   def get_user(%{id: id} = current_user) do
+    seen = maybe_module(Bonfire.Social.Seen)
+
     {:ok,
      %ResourceOwner{
        sub: id,
@@ -56,7 +58,7 @@ defmodule Bonfire.OpenID do
            e(current_account(current_user), :email, :email_address, nil),
        # last-seen edge is written per-profile at login (subject=account, object=user); read it back via the account-preloaded current_user so subject→account, object=user matches.
        last_login_at:
-         if(current_user, do: Bonfire.Social.Seen.last_date(current_user, current_user)) ||
+         if(current_user && seen, do: seen.last_date(current_user, current_user)) ||
            e(current_user, :last_login_at, nil)
      }}
   end
