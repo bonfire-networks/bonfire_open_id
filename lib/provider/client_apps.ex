@@ -456,7 +456,7 @@ defmodule Bonfire.OpenID.Provider.ClientApps do
          converted_params = convert_oidc_to_internal_params(params) do
       # Preserve the registration token in metadata when updating
       updated_metadata =
-        Map.merge(client.metadata || %{}, %{"registration_access_token" => registration_token})
+        Map.merge(client.metadata, %{"registration_access_token" => registration_token})
 
       converted_params = Map.put(converted_params, :metadata, updated_metadata)
 
@@ -485,27 +485,28 @@ defmodule Bonfire.OpenID.Provider.ClientApps do
     end
   end
 
-  def update_client_configuration(client_id, registration_token, params) do
-    with {:ok, client} <- get_client_by_registration_token(client_id, registration_token),
-         converted_params = convert_oidc_to_internal_params(params),
-         {:ok, updated_client} <- update_client(client, converted_params) do
-      # Return updated client config in OpenID Connect format
-      client_config = %{
-        "client_id" => updated_client.id,
-        "client_secret" => updated_client.secret,
-        "client_name" => updated_client.name,
-        "redirect_uris" => updated_client.redirect_uris,
-        "grant_types" => updated_client.supported_grant_types || ["authorization_code"],
-        "response_types" =>
-          convert_grant_types_to_response_types(updated_client.supported_grant_types),
-        "scope" => Enum.join(updated_client.authorized_scopes |> Enum.map(& &1.name) || [], " "),
-        "token_endpoint_auth_method" =>
-          if(updated_client.confidential, do: "client_secret_post", else: "none")
-      }
-
-      {:ok, client_config}
-    end
-  end
+  # TODO: delete this older copy, it can never run because the clause above matches the same arguments, and that one does all this does plus keeping the registration token and returning `client_secret_expires_at`
+  # def update_client_configuration(client_id, registration_token, params) do
+  #   with {:ok, client} <- get_client_by_registration_token(client_id, registration_token),
+  #        converted_params = convert_oidc_to_internal_params(params),
+  #        {:ok, updated_client} <- update_client(client, converted_params) do
+  #     # Return updated client config in OpenID Connect format
+  #     client_config = %{
+  #       "client_id" => updated_client.id,
+  #       "client_secret" => updated_client.secret,
+  #       "client_name" => updated_client.name,
+  #       "redirect_uris" => updated_client.redirect_uris,
+  #       "grant_types" => updated_client.supported_grant_types || ["authorization_code"],
+  #       "response_types" =>
+  #         convert_grant_types_to_response_types(updated_client.supported_grant_types),
+  #       "scope" => Enum.join(updated_client.authorized_scopes |> Enum.map(& &1.name) || [], " "),
+  #       "token_endpoint_auth_method" =>
+  #         if(updated_client.confidential, do: "client_secret_post", else: "none")
+  #     }
+  #
+  #     {:ok, client_config}
+  #   end
+  # end
 
   def delete_client(client_id, registration_token) do
     case get_client_by_registration_token(client_id, registration_token) do

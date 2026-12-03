@@ -41,14 +41,15 @@ defmodule Bonfire.OpenID.Web.ClientController do
             params,
             l("An error occurred when trying to sign in with OpenID"),
             false
-          ) ||
-            with_verified_state(conn, provider, params, fn conn ->
-              nonce = get_session(conn, nonce_key(provider))
+          )
 
-              conn
-              |> delete_session(nonce_key(provider))
-              |> with_open_id_connect(provider, Map.new(provider_config), params, nonce)
-            end)
+          with_verified_state(conn, provider, params, fn conn ->
+            nonce = get_session(conn, nonce_key(provider))
+
+            conn
+            |> delete_session(nonce_key(provider))
+            |> with_open_id_connect(provider, Map.new(provider_config), params, nonce)
+          end)
         end
       else
         if provider_config = ed(Client.oauth2_providers(), provider, nil) do
@@ -69,10 +70,11 @@ defmodule Bonfire.OpenID.Web.ClientController do
               params,
               l("An error occurred when trying to sign in with OAuth2"),
               false
-            ) ||
-              with_verified_state(conn, provider, params, fn conn ->
-                with_oauth2(conn, provider, Map.new(provider_config), params)
-              end)
+            )
+
+            with_verified_state(conn, provider, params, fn conn ->
+              with_oauth2(conn, provider, Map.new(provider_config), params)
+            end)
           end
         else
           raise Bonfire.Fail, {:not_found, "Provider #{Types.to_string_or_inspect(provider)}"}
