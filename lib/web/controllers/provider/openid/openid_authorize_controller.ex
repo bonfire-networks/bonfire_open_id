@@ -14,7 +14,7 @@ defmodule Bonfire.OpenID.Web.Openid.AuthorizeController do
   def oauth_module,
     do: Application.get_env(:bonfire_open_id, :oauth_module, Boruta.Oauth)
 
-  def authorize(%Plug.Conn{} = conn, params) do
+  def authorize(%Plug.Conn{} = conn, _params) do
     conn = store_user_return_to(conn)
     # |> put_unsigned_request()
 

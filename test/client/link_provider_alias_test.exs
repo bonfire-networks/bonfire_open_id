@@ -1,5 +1,5 @@
 defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
-  @moduledoc "SSO links keep the account's details but never the provider's tokens."
+  @moduledoc "SSO links keep the account's details. They keep the provider's tokens only for providers that act for the user after sign-in (ORCID, Zenodo, or one configured with `store_tokens`), and the GraphQL API never returns those tokens."
   use Bonfire.DataCase, async: false
   @moduletag :backend
   import Bonfire.Common.Config, only: [repo: 0]
@@ -17,6 +17,12 @@ defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
     "scope" => "read:user"
   }
 
+  # providers are atoms, as the callback passes them; an `add_link` trigger configured for one (eg. bonfire_open_science's for `:orcid`) may fetch from the provider
+  setup do
+    Tesla.Mock.mock(fn _ -> %Tesla.Env{status: 404, headers: [], body: ""} end)
+    :ok
+  end
+
   defp provider_metadata(url, provider) do
     {:ok, media} = Media.get_by_path(url)
     e(media.metadata, provider, nil)
@@ -29,7 +35,7 @@ defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
     assert {:ok, _} =
              Client.link_provider_alias(
                user,
-               "github",
+               :github,
                [display_name: "GitHub"],
                Map.merge(@tokens, %{"html_url" => url, "login" => "octo"})
              )
@@ -41,14 +47,14 @@ defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
     refute Enum.any?(Map.keys(@tokens), &Map.has_key?(stored, &1))
   end
 
-  test "an ORCID link keeps the iD the profile shows" do
+  test "an ORCID link keeps the iD the profile shows, and the token ORCID writes with" do
     user = fake_user!()
     orcid = "0000-0002-1825-#{Enum.random(1000..9999)}"
 
     assert {:ok, _} =
              Client.link_provider_alias(
                user,
-               "orcid",
+               :orcid,
                [display_name: "ORCID"],
                Map.merge(@tokens, %{
                  "iss" => "https://orcid.org",
@@ -61,7 +67,24 @@ defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
     stored = provider_metadata("https://orcid.org/#{orcid}", "orcid")
 
     assert stored["orcid"] == orcid
-    refute Map.has_key?(stored, "access_token")
+    assert stored["access_token"] == "gho_secret"
+  end
+
+  test "a provider configured to keep tokens keeps them on the link" do
+    user = fake_user!()
+    url = "https://sso.example.com/users/kept-#{Text.random_string()}"
+
+    assert {:ok, _} =
+             Client.link_provider_alias(
+               user,
+               :oauth_1,
+               [display_name: "SSO", store_tokens: true],
+               Map.merge(@tokens, %{"url" => url})
+             )
+
+    stored = provider_metadata(url, "oauth_1")
+    assert stored["access_token"] == "gho_secret"
+    assert stored["refresh_token"] == "ghr_secret"
   end
 
   test "linking again replaces a link saved with tokens by one without" do
@@ -72,7 +95,7 @@ defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
     {:ok, _} =
       Bonfire.Social.Graph.Aliases.add(
         user,
-        {:provider, "github", "GitHub", url, Map.merge(@tokens, %{"html_url" => url})},
+        {:provider, :github, "GitHub", url, Map.merge(@tokens, %{"html_url" => url})},
         update_existing: true
       )
 
@@ -81,7 +104,7 @@ defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
     {:ok, _} =
       Client.link_provider_alias(
         user,
-        "github",
+        :github,
         [display_name: "GitHub"],
         Map.merge(@tokens, %{"html_url" => url, "login" => "relinked"})
       )
@@ -99,7 +122,7 @@ defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
     {:ok, _} =
       Bonfire.Social.Graph.Aliases.add(
         user,
-        {:provider, "github", "GitHub", url,
+        {:provider, :github, "GitHub", url,
          Map.merge(@tokens, %{"html_url" => url, "login" => "scrubbed"})},
         update_existing: true
       )
@@ -129,6 +152,29 @@ defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
     assert %{metadata: %{"facebook" => %{"scope" => "kept"}}} = repo().get(Media, preview.id)
   end
 
+  test "scrubbing keeps the tokens of providers that act for the user" do
+    user = fake_user!()
+    orcid = "0000-0002-1825-#{Enum.random(1000..9999)}"
+    orcid_url = "https://orcid.org/#{orcid}"
+    github_url = "https://github.com/mixed-#{Text.random_string()}"
+
+    # pre-fix links
+    for {provider, name, url, params} <- [
+          {:orcid, "ORCID", orcid_url, Map.merge(@tokens, %{"sub" => orcid})},
+          {:github, "GitHub", github_url, Map.merge(@tokens, %{"html_url" => github_url})}
+        ] do
+      {:ok, _} =
+        Bonfire.Social.Graph.Aliases.add(user, {:provider, provider, name, url, params},
+          update_existing: true
+        )
+    end
+
+    Client.scrub_stored_provider_tokens(repo())
+
+    assert provider_metadata(orcid_url, "orcid")["access_token"] == "gho_secret"
+    refute Map.has_key?(provider_metadata(github_url, "github"), "access_token")
+  end
+
   describe "another user reading the link through the GraphQL API" do
     # `media` returns any Media's metadata to any logged-in user
     @media_query """
@@ -150,7 +196,7 @@ defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
       get_in(result, [:data, "media", "metadata"])
     end
 
-    test "sees a link saved before the fix with its tokens, and without them once scrubbed" do
+    test "never sees the tokens of a link saved before the fix, which the scrub then removes" do
       linker = fake_user!()
       reader = fake_user!()
       url = "https://github.com/leaked-#{Text.random_string()}"
@@ -159,17 +205,25 @@ defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
       {:ok, _} =
         Bonfire.Social.Graph.Aliases.add(
           linker,
-          {:provider, "github", "GitHub", url,
+          {:provider, :github, "GitHub", url,
            Map.merge(@tokens, %{"html_url" => url, "login" => "leaked"})},
           update_existing: true
         )
 
       {:ok, media} = Media.get_by_path(url)
 
-      # the bug
-      assert inspect(read_as(reader, media.id)) =~ "gho_secret"
+      # the stored row holds the tokens, which the API used to return
+      assert media.metadata["github"]["access_token"] == "gho_secret"
+
+      seen = inspect(read_as(reader, media.id))
+      assert seen =~ "leaked"
+      refute seen =~ "gho_secret"
+      refute seen =~ "ghr_secret"
+      refute seen =~ "eyJ.secret.jwt"
 
       Client.scrub_stored_provider_tokens(repo())
+
+      refute Map.has_key?(provider_metadata(url, "github"), "access_token")
 
       seen = inspect(read_as(reader, media.id))
       assert seen =~ "leaked"
@@ -186,7 +240,7 @@ defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
       {:ok, _} =
         Client.link_provider_alias(
           linker,
-          "github",
+          :github,
           [display_name: "GitHub"],
           Map.merge(@tokens, %{"html_url" => url, "login" => "linked"})
         )
@@ -195,6 +249,30 @@ defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
 
       seen = inspect(read_as(reader, media.id))
       assert seen =~ "linked"
+      refute seen =~ "gho_secret"
+      refute seen =~ "ghr_secret"
+      refute seen =~ "eyJ.secret.jwt"
+    end
+
+    test "never sees the tokens of a link that keeps them" do
+      linker = fake_user!()
+      reader = fake_user!()
+      orcid = "0000-0002-1825-#{Enum.random(1000..9999)}"
+
+      {:ok, _} =
+        Client.link_provider_alias(
+          linker,
+          :orcid,
+          [display_name: "ORCID"],
+          Map.merge(@tokens, %{"iss" => "https://orcid.org", "sub" => orcid, "orcid" => orcid})
+        )
+
+      {:ok, media} = Media.get_by_path("https://orcid.org/#{orcid}")
+      # the token is stored, for ORCID to write with
+      assert media.metadata["orcid"]["access_token"] == "gho_secret"
+
+      seen = inspect(read_as(reader, media.id))
+      assert seen =~ orcid
       refute seen =~ "gho_secret"
       refute seen =~ "ghr_secret"
       refute seen =~ "eyJ.secret.jwt"

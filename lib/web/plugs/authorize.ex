@@ -1,6 +1,5 @@
 defmodule Bonfire.OpenID.Plugs.Authorize do
   use Bonfire.UI.Common.Web, :plug
-  import Bonfire.Common.E
 
   alias Boruta.Oauth.Authorization.AccessToken
   alias Boruta.Oauth.Scope

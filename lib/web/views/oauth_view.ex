@@ -16,22 +16,21 @@ defmodule Bonfire.OpenID.Web.OauthView do
       }) do
     scope = response.token && response.token.scope
 
-    result =
-      Enum.filter(
-        %{
-          token_type: String.capitalize(token_type || "Bearer"),
-          access_token: access_token,
-          expires_in: expires_in,
-          refresh_token: refresh_token,
-          id_token: id_token,
-          scope: scope
-        },
-        fn
-          {_key, nil} -> false
-          _ -> true
-        end
-      )
-      |> Enum.into(%{created_at: System.os_time(:second)})
+    Enum.filter(
+      %{
+        token_type: String.capitalize(token_type || "Bearer"),
+        access_token: access_token,
+        expires_in: expires_in,
+        refresh_token: refresh_token,
+        id_token: id_token,
+        scope: scope
+      },
+      fn
+        {_key, nil} -> false
+        _ -> true
+      end
+    )
+    |> Enum.into(%{created_at: System.os_time(:second)})
   end
 
   def render("introspect.json", %{

@@ -83,7 +83,8 @@ defmodule Bonfire.OpenID.RuntimeConfig do
           client_secret: Bonfire.Common.EnvSecrets.env_or_file("OPENID_1_CLIENT_SECRET"),
           response_type: System.get_env("OPENID_1_RESPONSE_TYPE", "code"),
           scope: System.get_env("OPENID_1_SCOPE", "identity data:public"),
-          enable_signup: System.get_env("OPENID_1_ENABLE_SIGNUP") != "false"
+          enable_signup: System.get_env("OPENID_1_ENABLE_SIGNUP") != "false",
+          store_tokens: System.get_env("OPENID_1_STORE_TOKENS") == "true"
         ]
     end
 
@@ -137,7 +138,8 @@ defmodule Bonfire.OpenID.RuntimeConfig do
           grant_type: System.get_env("OAUTH_1_GRANT_TYPE"),
           scope: System.get_env("OAUTH_1_SCOPE"),
           profile_url_pattern: System.get_env("OAUTH_1_PROFILE_URL_PATTERN"),
-          enable_signup: System.get_env("OAUTH_1_ENABLE_SIGNUP") != "false"
+          enable_signup: System.get_env("OAUTH_1_ENABLE_SIGNUP") != "false",
+          store_tokens: System.get_env("OAUTH_1_STORE_TOKENS") == "true"
         ]
     end
 

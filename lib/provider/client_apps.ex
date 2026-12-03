@@ -1,9 +1,7 @@
 defmodule Bonfire.OpenID.Provider.ClientApps do
   use Bonfire.Common.Repo
   use Arrows
-  import Bonfire.Common.Utils
   # alias Bonfire.Common.Enums
-  alias Bonfire.Common.Types
 
   defdelegate list_clients, to: Boruta.Ecto.Admin
   defdelegate list_scopes, to: Boruta.Ecto.Admin

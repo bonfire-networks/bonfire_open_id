@@ -127,30 +127,54 @@ defmodule Bonfire.OpenID.Client do
     end
   end
 
-  # token response keys (RFC 6749 §5.1, OIDC Core §3.1.3.3): never stored on the link, whose metadata is readable
+  # token response keys (RFC 6749 §5.1, OIDC Core §3.1.3.3): stored on the link only for providers that act for the user after sign-in
   @token_keys ~w(access_token refresh_token id_token token_type expires_in refresh_token_expires_in refresh_expires_in scope)
 
+  # ORCID (adding works to the user's record) and Zenodo (publishing deposits) call the provider with the user's token after sign-in. Listed here rather than only in their config, so their tokens are kept (and not scrubbed) even when their env isn't set
+  @token_storing_providers ~w(orcid zenodo)
+
+  @doc "Providers whose tokens are kept on the link, as strings: ORCID, Zenodo, and any provider configured with `store_tokens: true`."
+  def providers_storing_tokens do
+    configured =
+      for {provider, config} <- providers(), config[:store_tokens], do: to_string(provider)
+
+    Enum.uniq(@token_storing_providers ++ configured)
+  end
+
+  # TODO: keep provider tokens in a secrets store (owner-only, encrypted) instead of the link's Media metadata
   def link_provider_alias(current_user, provider, provider_config, params) do
+    params =
+      if provider_config[:store_tokens] || to_string(provider) in providers_storing_tokens(),
+        do: params,
+        else: Map.drop(params, @token_keys)
+
     user_external_url(params, provider_config)
     ~> Utils.maybe_apply(Bonfire.Social.Graph.Aliases, :add, [
       current_user,
-      {:provider, provider, provider_config[:display_name], ..., Map.drop(params, @token_keys)},
+      {:provider, provider, provider_config[:display_name], ..., params},
       [update_existing: true]
     ])
   end
 
-  @doc "Removes provider tokens from links saved before `link_provider_alias/4` dropped them."
+  @doc "Removes provider tokens from links saved before `link_provider_alias/4` dropped them, except for `providers_storing_tokens/0`."
   def scrub_stored_provider_tokens(repo) do
     # tokens sit under the provider's key; only alias-linked Media are scanned, via the edges' `table_id` index
     repo.query!(
       """
       UPDATE bonfire_files_media SET metadata = (
-        SELECT jsonb_object_agg(k, CASE WHEN jsonb_typeof(v) = 'object' THEN v - $1::text[] ELSE v END)
+        SELECT jsonb_object_agg(k, CASE WHEN jsonb_typeof(v) = 'object' AND NOT k = ANY($3::text[]) THEN v - $1::text[] ELSE v END)
         FROM jsonb_each(metadata) AS e(k, v))
       WHERE id IN (SELECT object_id FROM bonfire_data_edges_edge WHERE table_id = $2)
-        AND jsonb_path_exists(metadata, '$.* ? (exists(@.access_token) || exists(@.refresh_token) || exists(@.id_token))')
+        AND EXISTS (
+          SELECT 1 FROM jsonb_each(metadata) AS e(k, v)
+          WHERE jsonb_typeof(v) = 'object' AND NOT k = ANY($3::text[])
+            AND (v ? 'access_token' OR v ? 'refresh_token' OR v ? 'id_token'))
       """,
-      [@token_keys, Needle.ULID.dump!(Bonfire.Data.Identity.Alias.__pointers__(:table_id))]
+      [
+        @token_keys,
+        Needle.ULID.dump!(Bonfire.Data.Identity.Alias.__pointers__(:table_id)),
+        providers_storing_tokens()
+      ]
     )
   end
 

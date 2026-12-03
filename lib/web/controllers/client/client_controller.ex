@@ -413,7 +413,7 @@ defmodule Bonfire.OpenID.Web.ClientController do
       %{"error_description" => e} = data_or_params ->
         raise_error(conn, data_or_params, e || error_msg)
 
-      %{"error" => e} = body ->
+      %{"error" => e} ->
         raise_error(conn, data_or_params, e || error_msg)
 
       _ ->

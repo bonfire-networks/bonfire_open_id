@@ -77,8 +77,11 @@
               to={provider_config[:redirect_uri]}
               class="btn flex items-center gap-3 w-full btn-primary btn-soft py-3 px-4"
             >
-              {#case Bonfire.Files.FaviconStore.favicon_url(
-                  provider_config[:discovery_document_uri] || provider_config[:authorize_uri]
+              {#case maybe_apply(
+                  Bonfire.Files.FaviconStore,
+                  :favicon_url,
+                  [provider_config[:discovery_document_uri] || provider_config[:authorize_uri]],
+                  fallback_return: nil
                 )}
                 {#match image when is_binary(image)}
                   <img
