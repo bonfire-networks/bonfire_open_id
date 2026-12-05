@@ -35,18 +35,22 @@ defmodule Bonfire.OpenID.Web.ClientStateTest do
 
     Repatch.patch(OpenIDConnect, :fetch_tokens, fn _provider, _params ->
       send(test_pid, :code_exchanged)
-      {:ok, %{"id_token" => "token", "access_token" => "access"}}
+
+      # a test can make the service fail by putting its answer here
+      Process.get(:fetch_tokens_answer) ||
+        {:ok, %{"id_token" => "token", "access_token" => "access"}}
     end)
 
     Repatch.patch(OpenIDConnect, :verify, fn _provider, _token ->
-      {:ok,
-       %{
-         "iss" => "https://orcid.org",
-         "sub" => "0000-0002-1825-0097",
-         "name" => "A Person",
-         # the service echoes the nonce it was sent
-         "nonce" => Process.get(:oidc_nonce)
-       }}
+      Process.get(:verify_answer) ||
+        {:ok,
+         %{
+           "iss" => "https://orcid.org",
+           "sub" => "0000-0002-1825-0097",
+           "name" => "A Person",
+           # the service echoes the nonce it was sent
+           "nonce" => Process.get(:oidc_nonce)
+         }}
     end)
 
     :ok
@@ -147,6 +151,55 @@ defmodule Bonfire.OpenID.Web.ClientStateTest do
       end
 
       refute exchanged?()
+    end
+  end
+
+  describe "OpenID Connect failures at the service" do
+    test "a non-JSON error body from the token exchange raises the generic message" do
+      Process.put(
+        :fetch_tokens_answer,
+        {:error, {500, "<html><body>Internal Server Error</body></html>"}}
+      )
+
+      {conn, state} = start(conn(), "/openid/client/orcid")
+
+      assert_raise Bonfire.Fail, ~r/Could not complete sign-in with that service/, fn ->
+        get(conn, "/openid/client/orcid?code=c&state=#{state}")
+      end
+    end
+
+    test "a JSON error body from the token exchange surfaces its error_description" do
+      Process.put(
+        :fetch_tokens_answer,
+        {:error,
+         {400, ~s({"error":"invalid_request","error_description":"the service is unhappy"})}}
+      )
+
+      {conn, state} = start(conn(), "/openid/client/orcid")
+
+      assert_raise Bonfire.Fail, ~r/the service is unhappy/, fn ->
+        get(conn, "/openid/client/orcid?code=c&state=#{state}")
+      end
+    end
+
+    test "a JSON string error from verifying the identity surfaces its error_description" do
+      Process.put(:verify_answer, {:error, ~s({"error_description":"bad signature"})})
+
+      {conn, state} = start(conn(), "/openid/client/orcid")
+
+      assert_raise Bonfire.Fail, ~r/bad signature/, fn ->
+        get(conn, "/openid/client/orcid?code=c&state=#{state}")
+      end
+    end
+
+    test "a non-JSON error from verifying the identity raises the generic message" do
+      Process.put(:verify_answer, {:error, "not json"})
+
+      {conn, state} = start(conn(), "/openid/client/orcid")
+
+      assert_raise Bonfire.Fail, ~r/could not be verified/, fn ->
+        get(conn, "/openid/client/orcid?code=c&state=#{state}")
+      end
     end
   end
 

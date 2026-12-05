@@ -361,7 +361,8 @@ defmodule Bonfire.OpenID.Web.ClientController do
         process_and_maybe_raise_error(conn, body, error_msg)
 
       _ ->
-        process_and_maybe_raise_error(conn, body, error_msg)
+        # not JSON, so there is no `error_description` to look for
+        raise_error(conn, body, error_msg)
     end
   end
 

@@ -200,6 +200,8 @@ defmodule Bonfire.OpenID.Provider.ClientApps do
 
   @doc "Define an OAuth client app, providing a name and redirect URI(s)"
   def new(id \\ nil, id_or_name, redirect_uris)
+
+  def new(id, id_or_name, redirect_uris)
       when is_binary(id_or_name) and is_list(redirect_uris) and
              length(redirect_uris) > 0 do
     new(
