@@ -8,7 +8,6 @@ defmodule Bonfire.OpenID.OAuthDance do
   import Bonfire.Common.Config, only: [repo: 0]
   use Bonfire.Common.E
   use Bonfire.Common.Config
-  alias Bonfire.Common.Utils
   alias Bonfire.Common.TestInstanceRepo
   alias Bonfire.OpenID.Provider.ClientApps
 
@@ -123,7 +122,7 @@ defmodule Bonfire.OpenID.OAuthDance do
     debug(secondary_instance, "OAuth secondary_instance (provider)")
 
     # Configure OAuth provider to return refresh tokens
-    {authorize_uri, access_token_uri} =
+    {_authorize_uri, access_token_uri} =
       setup_oauth_provider(client, secondary_instance,
         response_type: "code",
         scope: "identity data:public offline_access"
@@ -368,7 +367,7 @@ defmodule Bonfire.OpenID.OAuthDance do
     do_extract_params(uri, :query)
   end
 
-  defp do_extract_params(uri, field \\ :query) do
+  defp do_extract_params(uri, field) do
     uri
     |> URI.parse()
     |> Map.get(field)

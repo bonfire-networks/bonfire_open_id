@@ -1,7 +1,6 @@
 defmodule Bonfire.OpenID.DanceCase do
   use ExUnit.CaseTemplate
   use Bonfire.Common.Config
-  import Tesla.Mock
   import Untangle
   import Bonfire.UI.Common.Testing.Helpers
   alias Bonfire.Common.TestInstanceRepo

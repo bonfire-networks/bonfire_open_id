@@ -9,7 +9,6 @@ defmodule Bonfire.OpenID.OIDCDance do
   import Bonfire.Common.Config, only: [repo: 0]
   use Bonfire.Common.E
   use Bonfire.Common.Config
-  alias Bonfire.Common.Utils
   alias Bonfire.Common.TestInstanceRepo
   alias Bonfire.OpenID.Provider.ClientApps
 
@@ -613,7 +612,7 @@ defmodule Bonfire.OpenID.OIDCDance do
   end
 
   # Helper function to verify ID token claims
-  def verify_id_token_claims(id_token, expected_scopes) do
+  def verify_id_token_claims(id_token, _expected_scopes) do
     # Decode the JWT (you might want to verify signature in production)
     [_header, payload, _signature] = String.split(id_token, ".")
 
@@ -783,7 +782,7 @@ defmodule Bonfire.OpenID.OIDCDance do
     do_extract_params(uri, :query)
   end
 
-  defp do_extract_params(uri, field \\ :query) do
+  defp do_extract_params(uri, field) do
     uri
     |> URI.parse()
     |> Map.get(field)
@@ -1074,7 +1073,7 @@ defmodule Bonfire.OpenID.OIDCDance do
     jwt = sanitize_jwt(jwt)
 
     # Extract JWT header to get kid
-    [header_b64, payload_b64, signature_b64] =
+    [header_b64, _payload_b64, _signature_b64] =
       String.split(jwt, ".")
       |> debug("Splitting JWT into parts")
 
@@ -1181,7 +1180,7 @@ defmodule Bonfire.OpenID.OIDCDance do
   Tries each key in sequence, collecting errors. Returns claims if ANY key succeeds,
   or fails with comprehensive error report if none work.
   """
-  def verify_with_all_keys(jwt, [], attempted_kids) do
+  def verify_with_all_keys(_jwt, [], attempted_kids) do
     # No keys left to try
     assert false,
            "JWT signature could not be verified with any available key. Attempted key IDs: #{inspect(attempted_kids)}"
