@@ -5,6 +5,8 @@ defmodule Bonfire.OpenID.Web.SignInWithExternalProvidersLive do
   prop source, :atom, default: nil
   prop include_providers, :list, default: nil
 
+  defp provider_name(provider, config), do: to_string(config[:display_name] || provider)
+
   def filter_providers(providers, nil), do: providers
   def filter_providers(providers, []), do: providers
 
