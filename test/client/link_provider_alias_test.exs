@@ -147,7 +147,7 @@ defmodule Bonfire.OpenID.Client.LinkProviderAliasTest do
     assert stored["login"] == "scrubbed"
     refute Enum.any?(Map.keys(@tokens), &Map.has_key?(stored, &1))
     assert media.metadata["name"] == "GitHub"
-    assert media.metadata["verified"] == true
+    assert media.metadata["verified"] == [user.id]
 
     assert %{metadata: %{"facebook" => %{"scope" => "kept"}}} = repo().get(Media, preview.id)
   end

@@ -463,9 +463,7 @@ defmodule Bonfire.OpenID.Web.ClientController do
         false ->
           with [%{account: _} = user] <-
                  Client.user_external_url(params, provider_config)
-                 ~> maybe_apply(Bonfire.Social.Graph.Aliases, :all_subjects_by_object, [
-                   {:provider, provider, ..., params}
-                 ]) do
+                 ~> verified_subjects_for_provider_url(provider) do
             user = repo().maybe_preload(user, :account)
             info(user, "found user")
 
@@ -566,6 +564,28 @@ defmodule Bonfire.OpenID.Web.ClientController do
       l(
         "We couldn't sign you in with that service. Please try again, or contact the instance admins."
       )
+
+  # only users the provider's link is verified for count, not others who added the same URL as a plain link
+  defp verified_subjects_for_provider_url(url, provider) do
+    files_media = maybe_module(Bonfire.Files.Media)
+    aliases = maybe_module(Bonfire.Social.Graph.Aliases)
+
+    with true <- !!(files_media && aliases),
+         {:ok, %{metadata: metadata} = media} <-
+           files_media.one([path: url, media_type: to_string(provider)],
+             skip_boundary_check: true
+           )
+           |> ok_unwrap_media() do
+      aliases.all_subjects_by_object(media, skip_boundary_check: true)
+      |> Enum.filter(&(&1 && aliases.verified_for?(metadata, &1)))
+    else
+      _ -> []
+    end
+  end
+
+  defp ok_unwrap_media({:ok, %{} = media}), do: {:ok, media}
+  defp ok_unwrap_media(%{} = media), do: {:ok, media}
+  defp ok_unwrap_media(_), do: :error
 
   defp handle_unknown_account_with_no_email(conn, provider, params) do
     debug(params, "no existing account found, and no email provided")
