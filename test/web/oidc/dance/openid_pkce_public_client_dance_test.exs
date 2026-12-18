@@ -20,7 +20,6 @@ defmodule Bonfire.OpenID.OIDCPKCEPublicClientDanceTest do
     context
   end
 
-  @tag :fixme
   test "can login using public client with PKCE flow",
        %{
          redirect_uri: redirect_uri,

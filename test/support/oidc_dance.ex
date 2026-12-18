@@ -78,7 +78,14 @@ defmodule Bonfire.OpenID.OIDCDance do
 
     # Perform authentication flow
     client_name = opts[:client_name] || client.name
-    auth_url = get_auth_url(client_name)
+
+    auth_url =
+      case opts[:flow_type] do
+        # the test exchanges the code itself, so it needs the verifier: the authorize URL is built here with its own PKCE pair rather than by this instance's client (which keeps its verifier in the browser session)
+        :authorization_code_pkce -> pkce_auth_url(provider_config, redirect_uri)
+        _ -> get_auth_url(client_name)
+      end
+
     req = create_req_client(main_instance)
     login_response = perform_login_flow(req, auth_url, context)
 
@@ -129,40 +136,29 @@ defmodule Bonfire.OpenID.OIDCDance do
       scope: opts[:scope] || "openid profile email identity data:public"
     ]
 
-    # Add PKCE parameters if this is a PKCE flow
-    provider_config =
-      case opts[:flow_type] do
-        :authorization_code_pkce ->
-          # Generate PKCE parameters
-          {code_verifier, code_challenge} = generate_pkce_params()
+    {provider_key, base_config}
+  end
 
-          # Store code verifier for later use in token exchange
-          Process.put(:pkce_code_verifier, code_verifier)
+  # The provider's authorize URL with a new PKCE pair, its verifier kept for `exchange_code_for_tokens_pkce/7`
+  def pkce_auth_url(provider_config, redirect_uri) do
+    {code_verifier, code_challenge} = generate_pkce_params()
+    Process.put(:pkce_code_verifier, code_verifier)
 
-          base_config ++
-            [
-              pkce: true,
-              code_challenge: code_challenge,
-              code_challenge_method: "S256"
-            ]
+    {:ok, url} =
+      apply_with_repo_sync(fn ->
+        OpenIDConnect.authorization_uri(Map.new(provider_config), redirect_uri, %{
+          "state" => Bonfire.Common.Text.random_string(),
+          "nonce" => Bonfire.Common.Text.random_string(),
+          "code_challenge" => code_challenge,
+          "code_challenge_method" => "S256"
+        })
+      end)
 
-        _ ->
-          base_config
-      end
-
-    {provider_key, provider_config}
+    url
   end
 
   def generate_pkce_params do
-    # Generate code verifier (43-128 character string)
-    code_verifier =
-      :crypto.strong_rand_bytes(32)
-      |> Base.url_encode64(padding: false)
-
-    # Generate code challenge (SHA256 hash of verifier, base64url encoded)
-    code_challenge =
-      :crypto.hash(:sha256, code_verifier)
-      |> Base.url_encode64(padding: false)
+    {code_verifier, code_challenge} = Bonfire.OpenID.Client.pkce_pair()
 
     debug(code_verifier, "PKCE code_verifier")
     debug(code_challenge, "PKCE code_challenge")

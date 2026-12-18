@@ -15,13 +15,15 @@ defmodule Bonfire.OpenID.Web.ClientController do
           # start flow: redirect to remote authorization URL
           state = Text.random_string()
           nonce = Text.random_string()
+          {code_verifier, code_challenge} = maybe_pkce_pair(provider_config)
 
-          case openid_provider_url(provider, provider_config, state, nonce) do
+          case openid_provider_url(provider, provider_config, state, nonce, code_challenge) do
             {:ok, url} when is_binary(url) ->
               conn
               |> put_session(state_key(provider), state)
-              # the id token must carry this back (checked in `with_open_id_connect/5`)
+              # the id token must carry this back (checked in `with_open_id_connect/6`)
               |> put_session(nonce_key(provider), nonce)
+              |> put_session(pkce_key(provider), code_verifier)
               |> redirect_to(url, type: :maybe_external)
 
             other ->
@@ -45,10 +47,18 @@ defmodule Bonfire.OpenID.Web.ClientController do
 
           with_verified_state(conn, provider, params, fn conn ->
             nonce = get_session(conn, nonce_key(provider))
+            code_verifier = get_session(conn, pkce_key(provider))
 
             conn
             |> delete_session(nonce_key(provider))
-            |> with_open_id_connect(provider, Map.new(provider_config), params, nonce)
+            |> delete_session(pkce_key(provider))
+            |> with_open_id_connect(
+              provider,
+              Map.new(provider_config),
+              params,
+              nonce,
+              code_verifier
+            )
           end)
         end
       else
@@ -57,10 +67,13 @@ defmodule Bonfire.OpenID.Web.ClientController do
           # start flow: redirect to remote authorization URL
           if params == %{} do
             state = Text.random_string()
+            {code_verifier, code_challenge} = maybe_pkce_pair(provider_config)
 
             conn
             |> put_session(state_key(provider), state)
-            |> redirect_to(oauth_provider_url(provider, provider_config, state),
+            |> put_session(pkce_key(provider), code_verifier)
+            |> redirect_to(
+              Client.authorize_url(provider_config, state, code_challenge),
               type: :maybe_external
             )
           else
@@ -73,7 +86,11 @@ defmodule Bonfire.OpenID.Web.ClientController do
             )
 
             with_verified_state(conn, provider, params, fn conn ->
-              with_oauth2(conn, provider, Map.new(provider_config), params)
+              code_verifier = get_session(conn, pkce_key(provider))
+
+              conn
+              |> delete_session(pkce_key(provider))
+              |> with_oauth2(provider, Map.new(provider_config), params, code_verifier)
             end)
           end
         else
@@ -93,6 +110,14 @@ defmodule Bonfire.OpenID.Web.ClientController do
 
   # Same for the nonce an OpenID Connect sign-in sends: the id token that comes back must carry it, so a token issued for another sign-in is refused.
   defp nonce_key(provider), do: "client_nonce_#{provider}"
+
+  # And for the PKCE verifier of a sign-in: only this browser's session holds it, so a code taken on its way back can't be exchanged elsewhere.
+  defp pkce_key(provider), do: "client_pkce_#{provider}"
+
+  # PKCE unless the provider's config turns it off: the verifier stays in this browser's session, only its challenge goes to the provider
+  defp maybe_pkce_pair(provider_config) do
+    if provider_config[:pkce] == false, do: {nil, nil}, else: Client.pkce_pair()
+  end
 
   # A sign-in service's answer is only accepted for a sign-in this browser started: its `state` must be the one sent when the browser was redirected there. It is used once, so a replayed answer is refused too. Without this, a link carrying someone else's code could sign a person in as that someone else.
   defp with_verified_state(conn, provider, params, fun) do
@@ -119,68 +144,33 @@ defmodule Bonfire.OpenID.Web.ClientController do
     |> redirect_to("/login")
   end
 
-  def oauth_provider_url(provider, config \\ nil, state \\ Bonfire.Common.Text.random_string()) do
-    with config when not is_nil(config) <- config || ed(Client.oauth2_providers(), provider, nil) do
-      params =
-        %{
-          # Required - indicates we want an authorization code
-          "response_type" => config[:response_type] || "code",
-          # Required - the client's ID (fall back to this instance's CIMD URL if not configured)
-          "client_id" => config[:client_id] || Bonfire.OpenID.Client.cimd_client_id(),
-          # "http://localhost:4001/openid_client/test_provider", # Required - must match registered URI
-          "redirect_uri" => config[:redirect_uri],
-          # Optional - space-separated list of requested permissions
-          "scope" => config[:scope],
-          # Recommended - random string to prevent CSRF
-          "state" => state
-          # "prompt" => "consent"            # Optional - force showing the consent screen
-          # "code_challenge_method" => "S256" # Optional - PKCE hash method
-          # "code_challenge" => ?, # Optional - for PKCE
-        }
-        |> URI.encode_query()
-
-      "#{config[:authorize_uri]}?#{params}"
-    else
-      _ ->
-        debug(
-          Client.oauth2_providers(),
-          "OAuth2 provider config not found for #{inspect(provider)}"
-        )
-
-        raise Bonfire.Fail, {:not_found, "OAuth2 provider not found"}
-    end
-  end
-
   def openid_callback_url(provider) do
     "#{Bonfire.Common.URIs.base_url()}/openid/client/#{provider}"
   end
 
+  @doc "The authorize URL of an OpenID Connect provider (as `{:ok, url}`), from its config and discovery document. With a `code_challenge` (from `Bonfire.OpenID.Client.pkce_pair/0`), it asks for PKCE with S256; the caller keeps the verifier for the code exchange."
   def openid_provider_url(
         provider,
         provider_config \\ nil,
         state \\ Bonfire.Common.Text.random_string(),
-        nonce \\ Bonfire.Common.Text.random_string()
+        nonce \\ Bonfire.Common.Text.random_string(),
+        code_challenge \\ nil
       ) do
     with provider_config when not is_nil(provider_config) <-
            provider_config || ed(Client.open_id_connect_providers(), provider, nil) do
-      # Base parameters
       base_params = %{
         "state" => state,
         "nonce" => nonce
       }
 
-      # Add PKCE parameters if present in config
       additional_params =
-        case provider_config do
-          %{pkce: true, code_challenge: code_challenge, code_challenge_method: method} ->
+        if code_challenge,
+          do:
             Map.merge(base_params, %{
               "code_challenge" => code_challenge,
-              "code_challenge_method" => method
-            })
-
-          _ ->
-            base_params
-        end
+              "code_challenge_method" => "S256"
+            }),
+          else: base_params
 
       provider_config
       |> OpenIDConnect.authorization_uri(openid_callback_url(provider), additional_params)
@@ -209,44 +199,23 @@ defmodule Bonfire.OpenID.Web.ClientController do
   defp with_oauth2(
          conn,
          provider,
-         %{
-           client_id: client_id,
-           access_token_uri: access_token_uri,
-           client_secret: client_secret,
-           redirect_uri: redirect_uri
-         } = config,
-         %{"code" => code} = _params
+         %{access_token_uri: access_token_uri, redirect_uri: redirect_uri} = config,
+         %{"code" => code} = _params,
+         code_verifier
        ) do
     debug(code, "Received OAuth code at #{DateTime.utc_now()}")
 
-    query =
-      URI.encode_query(%{
-        grant_type: config[:grant_type] || "authorization_code",
-        code: code,
-        client_id: client_id,
-        client_secret: client_secret,
-        redirect_uri: redirect_uri,
-        scope: config[:scope]
-      })
-
-    with {:ok, %{body: token_result}} <-
-           Bonfire.Common.HTTP.post(
-             access_token_uri,
-             query,
-             [
-               {"content-type", "application/x-www-form-urlencoded"},
-               {"accept", "application/json"}
-             ],
+    with {:ok, %{"access_token" => access_token} = token_data} <-
+           Client.exchange_code(access_token_uri, code,
+             redirect_uri: redirect_uri,
+             client_id: config[:client_id],
+             client_secret: config[:client_secret],
+             code_verifier: code_verifier,
+             scope: config[:scope],
+             grant_type: config[:grant_type],
              # an endpoint of an identity provider the admin configured, which may be on a private address
              ssrf_check: false
            )
-           |> debug("token_result"),
-         #  Bonfire.Common.HTTP.post("#{access_token_uri}?#{query}", ""),
-         %{"access_token" => access_token} = token_data <-
-           (case Jason.decode(token_result) do
-              {:ok, data} -> data
-              _ -> URI.decode_query(token_result)
-            end)
            |> debug("token_data"),
          {:ok, %{body: userinfo_body}} <- user_info_body(config[:userinfo_uri], access_token),
          {:ok, userinfo} <- Jason.decode(userinfo_body) do
@@ -257,11 +226,11 @@ defmodule Bonfire.OpenID.Web.ClientController do
         userinfo |> only_trusted_email(provider) |> Enum.into(token_data)
       )
     else
-      %{"error_description" => msg} = e ->
+      {:error, %{"error_description" => msg} = e} ->
         error(e)
         raise Bonfire.Fail, {:unknown, msg}
 
-      %{"error" => msg} = e when is_binary(msg) ->
+      {:error, %{"error" => msg} = e} when is_binary(msg) ->
         error(e)
         raise Bonfire.Fail, {:unknown, msg}
 
@@ -275,7 +244,8 @@ defmodule Bonfire.OpenID.Web.ClientController do
          conn,
          _provider,
          %{client_id: client_id, authorize_uri: authorize_uri, redirect_uri: redirect_uri},
-         _params
+         _params,
+         _code_verifier
        ) do
     query =
       URI.encode_query(%{
@@ -287,7 +257,7 @@ defmodule Bonfire.OpenID.Web.ClientController do
     redirect_to(conn, debug("#{authorize_uri}?#{query}"), type: :maybe_external)
   end
 
-  defp with_open_id_connect(conn, provider, provider_config, params, nonce) do
+  defp with_open_id_connect(conn, provider, provider_config, params, nonce, code_verifier) do
     info(params, "uri_params")
 
     # provider_config = provider_config
@@ -301,6 +271,8 @@ defmodule Bonfire.OpenID.Web.ClientController do
               provider_config,
               Enums.input_to_atoms(params)
               |> Map.put(:redirect_uri, openid_callback_url(provider))
+              # the library adds these params to the token request's body
+              |> Enums.maybe_put(:code_verifier, code_verifier)
               |> info("prepared_params")
             )
             |> info("fetched_tokens")},

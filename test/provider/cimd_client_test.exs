@@ -31,6 +31,14 @@ defmodule Bonfire.OpenID.Client.CIMDClientTest do
       assert is_list(doc["redirect_uris"])
     end
 
+    test "redirect_uris lists the configured client redirect paths on this instance" do
+      Process.put([:bonfire_open_id, :client_redirect_paths], ["/lola/callback"])
+
+      assert (Bonfire.Common.URIs.base_url() <> "/lola/callback") in Client.cimd_document()[
+               "redirect_uris"
+             ]
+    end
+
     test "required CIMD fields are present" do
       doc = Client.cimd_document()
       assert is_binary(doc["client_id"])

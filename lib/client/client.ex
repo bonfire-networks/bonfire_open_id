@@ -28,15 +28,145 @@ defmodule Bonfire.OpenID.Client do
   def discovery_document_uri(_), do: nil
 
   @doc """
-  All redirect URIs this instance may use as an OAuth client (across all configured providers).
+  All redirect URIs this instance may use as an OAuth client: one per configured sign-in provider, then each path in `config :bonfire_open_id, :client_redirect_paths` (e.g. the live account migration callback), prefixed with this instance's base URL.
+
+  The paths must be on this instance (relative, starting with `/`). A server that checks redirect URIs against the client document refuses any route not listed here.
   """
   def all_redirect_uris do
-    for type <- [:openid, :oauth],
-        {provider, _config} <-
-          if(type == :openid, do: open_id_connect_providers(), else: oauth2_providers()) do
-      provider_url(provider, type)
+    base_url = Bonfire.Common.URIs.base_url()
+
+    providers =
+      for type <- [:openid, :oauth],
+          {provider, _config} <-
+            if(type == :openid, do: open_id_connect_providers(), else: oauth2_providers()) do
+        provider_url(provider, type)
+      end
+
+    paths =
+      for path <- Config.get([:bonfire_open_id, :client_redirect_paths], []) |> List.wrap(),
+          do: base_url <> path
+
+    Enum.uniq(providers ++ paths)
+  end
+
+  @doc """
+  Reads a server's OAuth metadata (RFC 8414) from `/.well-known/oauth-authorization-server` on the origin of `server_url` (any URL on the server, e.g. an actor's), and returns it as `{:ok, map}`, with at least `authorization_endpoint` and `token_endpoint`.
+
+  The server's address usually comes from a user, so the private-address check is on: a server on a private address is refused with `{:error, {:ssrf, reason}}` and never called. Metadata whose `issuer` is not that origin is refused (RFC 8414 §3.3), as is metadata missing either endpoint.
+
+  It reads only that document: not OpenID Connect discovery (`/.well-known/openid-configuration`, see `discovery_document_uri/1`), not endpoints an ActivityPub actor declares, and not an issuer with a path (whose metadata RFC 8414 puts at `/.well-known/oauth-authorization-server/<path>`).
+  """
+  def authorization_server_metadata(server_url) do
+    origin = Bonfire.Common.URIs.base_url(server_url)
+
+    with {:ok, %{status: 200, body: body}} <-
+           Bonfire.Common.HTTP.get(
+             origin <> "/.well-known/oauth-authorization-server",
+             [{"accept", "application/json"}]
+           ),
+         {:ok, %{} = metadata} <- if(is_binary(body), do: Jason.decode(body), else: {:ok, body}),
+         true <- same_url?(metadata["issuer"], origin) || {:error, :issuer_mismatch},
+         true <-
+           (is_binary(metadata["authorization_endpoint"]) and
+              is_binary(metadata["token_endpoint"])) || {:error, :missing_endpoint} do
+      {:ok, metadata}
+    else
+      {:ok, %{status: status}} -> {:error, {:http_status, status}}
+      {:error, _} = e -> e
+      other -> {:error, other}
     end
-    |> Enum.uniq()
+  end
+
+  defp same_url?(a, b) when is_binary(a) and is_binary(b),
+    do: String.trim_trailing(a, "/") == String.trim_trailing(b, "/")
+
+  defp same_url?(_, _), do: false
+
+  @doc """
+  The authorize URL to send a user to (RFC 6749 §4.1.1), from a config map: `authorize_uri`, `redirect_uri`, `scope`, `response_type` (default `"code"`) and `client_id` (default this instance's client document URL, `cimd_client_id/0`), with the `state` given. With a `code_challenge` (from `pkce_pair/0`) it asks for PKCE with S256, and the caller keeps the verifier for `exchange_code/3`.
+
+  It doesn't check that the server supports what it asks for (a client document URL as `client_id`, PKCE): read that from `authorization_server_metadata/1` when it matters.
+  """
+  def authorize_url(config, state, code_challenge \\ nil) do
+    pkce_params =
+      if code_challenge,
+        do: %{"code_challenge" => code_challenge, "code_challenge_method" => "S256"},
+        else: %{}
+
+    params =
+      %{
+        "response_type" => config[:response_type] || "code",
+        "client_id" => config[:client_id] || cimd_client_id(),
+        "redirect_uri" => config[:redirect_uri],
+        "scope" => config[:scope],
+        "state" => state
+      }
+      |> Map.merge(pkce_params)
+      |> URI.encode_query()
+
+    "#{config[:authorize_uri]}?#{params}"
+  end
+
+  @doc """
+  Exchanges an authorization code for tokens at `token_uri` (RFC 6749 §4.1.3) and returns the token data, e.g. `{:ok, %{"access_token" => ...}}`. It signs nobody in: the caller does what it needs with the token.
+
+  Options:
+  - `redirect_uri:` the redirect URI the authorize request used. Most servers require it.
+  - `client_id:` defaults to this instance's client document URL (`cimd_client_id/0`), as a public client. A server that doesn't accept client document URLs needs a `client_id` it issued.
+  - `client_secret:` sent in the request body when given. HTTP Basic authentication (`client_secret_basic`) is not supported, so a server that requires it refuses the exchange.
+  - `code_verifier:` the PKCE verifier (RFC 7636) from `pkce_pair/0`, when the authorize URL carried its challenge.
+  - `scope:`, and `grant_type:` (default `"authorization_code"`).
+  - `ssrf_check:` on by default, so a token endpoint on a private address is refused with `{:error, {:ssrf, reason}}` and never called. Pass `false` only for an endpoint the admin configured, never for one from a user or a remote server.
+
+  A JSON or a form-encoded answer is read. An answer with no `access_token` comes back as `{:error, answer}`, e.g. `{:error, %{"error" => "invalid_grant"}}`, and a failed request as `{:error, reason}`. It doesn't refresh tokens.
+  """
+  def exchange_code(token_uri, code, opts \\ []) do
+    body =
+      %{
+        grant_type: opts[:grant_type] || "authorization_code",
+        code: code,
+        redirect_uri: opts[:redirect_uri],
+        client_id: opts[:client_id] || cimd_client_id(),
+        client_secret: opts[:client_secret],
+        code_verifier: opts[:code_verifier],
+        scope: opts[:scope]
+      }
+      |> Bonfire.Common.Enums.filter_empty(%{})
+      |> URI.encode_query()
+
+    with {:ok, %{body: answer}} <-
+           Bonfire.Common.HTTP.post(
+             token_uri,
+             body,
+             [
+               {"content-type", "application/x-www-form-urlencoded"},
+               {"accept", "application/json"}
+             ],
+             ssrf_check: Keyword.get(opts, :ssrf_check, true)
+           ) do
+      case decode_token_answer(answer) do
+        %{"access_token" => _} = token_data -> {:ok, token_data}
+        other -> {:error, other}
+      end
+    end
+  end
+
+  # RFC 6749 says JSON, but some servers answer form-encoded
+  defp decode_token_answer(answer) when is_binary(answer) do
+    case Jason.decode(answer) do
+      {:ok, data} -> data
+      _ -> URI.decode_query(answer)
+    end
+  end
+
+  defp decode_token_answer(answer), do: answer
+
+  @doc """
+  A new PKCE pair (RFC 7636) as `{verifier, challenge}`, with the S256 method: the challenge goes in the authorize URL with `code_challenge_method=S256`, and the verifier, kept on this server, goes with the code exchange (`exchange_code/3`'s `code_verifier:`). The verifier is 64 URL-safe characters, within the 43 to 128 that RFC 7636 allows. The plain method is not offered.
+  """
+  def pkce_pair do
+    verifier = Bonfire.Common.Text.random_string(64)
+    {verifier, Base.url_encode64(:crypto.hash(:sha256, verifier), padding: false)}
   end
 
   @doc """

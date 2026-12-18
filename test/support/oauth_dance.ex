@@ -295,6 +295,8 @@ defmodule Bonfire.OpenID.OAuthDance do
         303 -> response.headers["location"] |> List.first()
         _ -> raise "Expected redirect to authorization URL, got status #{response.status}"
       end
+      # a start URL on the provider itself redirects to its login page with a relative location
+      |> then(&to_string(URI.merge(auth_url, &1)))
       |> debug("Actual Auth URL (should be on provider)")
 
     # Parse actual_auth_url to get the correct base URL for login POST
