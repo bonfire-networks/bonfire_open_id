@@ -12,11 +12,28 @@ defmodule Bonfire.OpenID.Provider.AccessTokens do
   """
 
   @behaviour Boruta.Oauth.AccessTokens
+  import Untangle
 
   @long_lived_ttl div(to_timeout(day: 365), 1_000)
 
+  @doc """
+  Finds an access token by `value:` or `refresh_token:`, as `Boruta.Ecto.AccessTokens.get_by/1` does, and gives `nil` for a token whose OAuth client no longer exists, so a request with it is refused (401) rather than crashing.
+
+  Boruta caches a token it reads from the database with its client, and its cache only takes a token that has one, so it raises a `FunctionClauseError` in `Boruta.Ecto.TokenStore.put/1` for such a token. That error alone is rescued here. Limit: the token isn't cached, so each request with it reads the database again until it is deleted.
+  """
   @impl Boruta.Oauth.AccessTokens
-  defdelegate get_by(params), to: Boruta.Ecto.AccessTokens
+  def get_by(params) do
+    Boruta.Ecto.AccessTokens.get_by(params)
+  rescue
+    e in FunctionClauseError ->
+      if e.module == Boruta.Ecto.TokenStore and e.function == :put do
+        debug("An access token whose OAuth client no longer exists")
+        nil
+      else
+        reraise e, __STACKTRACE__
+      end
+  end
+
   @impl Boruta.Oauth.AccessTokens
   defdelegate revoke(token), to: Boruta.Ecto.AccessTokens
   @impl Boruta.Oauth.AccessTokens
